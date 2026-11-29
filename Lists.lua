@@ -94,3 +94,24 @@ cat("Other", { "Greater Stoneshield", "Greater Stoneshield Potion", "Lesser Ston
   "Mighty Troll's Blood", "Thistle Tea", "Tea", "Crystal Force", "Crystal Ward", "Crystal Spire", "Infallible Mind",
   "Crystal Yield", "Crystal Charge", "Crystal Restore", "Oil of Immolation", "Fire Shield", "Lesser Stoneshield",
   "Bogling Root", "Goblin Jumper Cables", "Wind Fury", "Blackfathom Vitality" })
+
+-- Absorb shields: aura name -> school it soaks ("any" for all). self = only ever on the caster,
+-- class = who casts it on others (used to guess the caster when the log does not name one).
+-- Priest "Shadow Protection" is a resistance buff, not an absorb, so it is not listed.
+L.absorb = {
+  ["Power Word: Shield"] = { school = "any", class = "PRIEST" },
+  ["Ice Barrier"] = { school = "any", self = true },
+  ["Mana Shield"] = { school = "any", self = true },
+  ["Fire Ward"] = { school = "Fire", self = true },
+  ["Frost Ward"] = { school = "Frost", self = true },
+  ["Shadow Ward"] = { school = "Shadow", self = true },
+  ["Sacrifice"] = { school = "any", self = true },
+  ["Fire Protection"] = { school = "Fire", self = true },
+  ["Frost Protection"] = { school = "Frost", self = true },
+  ["Nature Protection"] = { school = "Nature", self = true },
+  ["Arcane Protection"] = { school = "Arcane", self = true },
+  ["Holy Protection"] = { school = "Holy", self = true },
+  ["Damage Absorb"] = { school = "any", self = true },
+  ["Absorption"] = { school = "any", self = true },
+  ["Aura of Protection"] = { school = "any", self = true },
+}

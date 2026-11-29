@@ -229,6 +229,7 @@ end
 core:SetScript("OnEvent", function()
   if Z.Parser.handles[event] then Z.Parser.OnEvent(event, arg1) return end
   if event == "CHAT_MSG_ADDON" then Z.Threat.OnAddon(arg1, arg2) return end
+  if event == "UNIT_CASTEVENT" then Z.Data.OnCastEvent(arg1, arg2, arg3, arg4) return end
   onEvent(event, arg1)
 end)
 core:RegisterEvent("VARIABLES_LOADED")
@@ -238,6 +239,8 @@ core:RegisterEvent("PARTY_MEMBERS_CHANGED")
 core:RegisterEvent("RAID_ROSTER_UPDATE")
 core:RegisterEvent("UNIT_PET")
 core:RegisterEvent("UNIT_HEALTH")
+-- SuperWoW only: exact caster/target for shields (Power Word: Shield on someone else).
+if SUPERWOW_VERSION then core:RegisterEvent("UNIT_CASTEVENT") end
 
 -- Slash -----------------------------------------------------------------------
 SLASH_ZDPS1 = "/zdps"
