@@ -14,7 +14,7 @@ combat log.
 ## Using it
 
 - **Left-click the title** to pick a metric: DPS, Damage, HPS, Healing,
-  Overhealing, Damage taken, Dispels, Interrupts, CC used, CC breaks, Deaths,
+  Overhealing, Absorbs, Damage taken, Dispels, Interrupts, CC used, CC breaks, Deaths,
   Consumables, Threat.
 - **Right-click the title** to switch between the current fight, the running
   total and the last fights kept in history, or to report the view to party,
@@ -31,7 +31,7 @@ combat log.
   and Healing rows show it the other way round, the total with DPS or HPS in
   parentheses: `45.3k (1.2k)  31%` (settings toggle, on by default).
 - The detail popup has a **Spells | Targets** switch for DPS, Damage, HPS,
-  Healing and Overhealing. *Targets* lists where that player's damage or
+  Healing, Overhealing and Absorbs. *Targets* lists where that player's damage or
   healing went, with each target's share; heals also show effective versus
   overheal per target. Mobs with the same name count as one target.
 - Rows carry class icons (settings toggle). Pets, totems and minions are merged
@@ -73,6 +73,11 @@ combat log.
   combat, or when a group member deals or takes damage. It closes two seconds
   after nobody in the group is in combat. The window keeps showing the last
   fight until the next one starts.
+- A fight that ends with **nothing recorded** (no damage, healing, absorbs,
+  damage taken, misses, dispels, interrupts, CC or deaths) is dropped: it does
+  not appear in the fight list, does not add to the total's time, and the
+  window keeps showing the previous fight. Consumables alone do not keep a
+  fight; ones used just before it carry over to the next real pull.
 - **Total** accumulates every fight since the last manual reset. Settings offer
   automatic resets: never, when joining a group, when entering a new zone or
   instance, or on every pull.
@@ -82,6 +87,17 @@ combat log.
   their own rows.
 - **DPS** divides by fight time by default. Choose *Active* in settings to divide
   by each player's own time between hits instead.
+- **Absorbs** credit the player who put the shield up (Power Word: Shield,
+  Ice Barrier, Mana Shield, the wards, Sacrifice, protection potions...) with
+  the damage it soaked on a group member. The caster comes from the cast line
+  (`Bankuu casts Power Word: Shield on Zabbu.`) or, with SuperWoW, from
+  `UNIT_CASTEVENT`; without either, self-only shields go to their wearer and a
+  Power Word: Shield goes to the only priest in the group. Otherwise, and for
+  soaks with no known shield up, the amount is listed under *Unknown*. With
+  several shields up, the oldest one that covers the damage school gets the
+  credit. A partial soak logs its amount (`(120 absorbed)`); a hit soaked
+  completely logs no number, so it is estimated at that ability's average hit
+  on that player and shown as `~` in the breakdown (*Full soaks*).
 - **Healing** is effective healing; **Overhealing** is the estimated part that
   exceeded the target's missing health, using the health deficit the client
   reports for group members. Heals on non-group units count as fully effective.

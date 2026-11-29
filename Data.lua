@@ -31,7 +31,7 @@ end
 local function getPlayer(seg, name)
   local p = seg.players[name]
   if not p then
-    p = { name = name, class = Z.ClassOf(name), dmg = 0, heal = 0, over = 0, taken = 0, dispel = 0, interrupt = 0,
+    p = { name = name, class = Z.ClassOf(name), dmg = 0, heal = 0, over = 0, taken = 0, absorb = 0, dispel = 0, interrupt = 0,
           cc = 0, ccbreak = 0, deaths = 0, consum = 0, active = 0, last = 0 }
     seg.players[name] = p
     seg.count = seg.count + 1
@@ -86,6 +86,14 @@ local lastDispel = {} -- [owner] = last dispel spell cast, for DISPELFAILED line
 local pending = {}   -- {name, spell, time} rows reused
 local pendingN = 0
 local lastBomb = {}  -- [owner][spell] = time, for multi-target explosives
+
+-- Absorb shields on group members: shields[target] = { {sp=, owner=, sure=, time=}, ... } in the
+-- order they went up. The combat log never says which shield soaked a hit, so the oldest shield
+-- that covers the school gets the credit (the client drains them in that order too).
+-- owner false = cast by someone outside the group: soaked, but nobody here is credited.
+local shields = {}
+local lastCast = {}  -- [spell] = {s=, t=, time=} for cast lines that name no target ("You cast X.")
+D.UNKNOWN_SHIELD = "Unknown"
 
 -- Writers --------------------------------------------------------------------
 local function addDamage(seg, owner, key, r, now)
@@ -183,10 +191,122 @@ local function src(name)
   return nil
 end
 
-local function both(fn, a, b, c, d, e)
-  if current and not current.stop then fn(current, a, b, c, d, e) end
-  fn(total, a, b, c, d, e)
+local function both(fn, a, b, c, d, e, f)
+  if current and not current.stop then current.data = true; fn(current, a, b, c, d, e, f) end
+  fn(total, a, b, c, d, e, f)
 end
+
+-- Absorbs -------------------------------------------------------------------------
+local function addAbsorb(seg, owner, sp, t, a, est)
+  local p = getPlayer(seg, owner)
+  p.absorb = p.absorb + a
+  local s = rec(sub(p, "absorbs"), sp)
+  s.n = s.n + 1; s.v = s.v + a
+  if est then bump(s, "full"); if a > 0 then bump(s, "est", a) end end
+  if not s.min or a < s.min then s.min = a end
+  if not s.max or a > s.max then s.max = a end
+  if t then local tt = sub(p, "absorbTargets"); tt[t] = (tt[t] or 0) + a end
+end
+
+local function onlyOf(class)
+  local found
+  for name, r in pairs(Z.roster) do
+    if r.class == class and not r.owner then
+      if found then return nil end
+      found = name
+    end
+  end
+  return found
+end
+
+-- Who put this shield up, when the line that showed it ("X gains Power Word: Shield.") does not say.
+local function guessOwner(t, sp, now)
+  local c = lastCast[sp]
+  if c and now - c.time <= 1.5 and (c.t == nil or c.t == t) then return c.s, true end
+  local info = Lists.absorb[sp]
+  if info.self then return src(t) or false, true end
+  local rt = Z.roster[t]
+  if info.class and rt and rt.class == info.class then return t, false end
+  local only = info.class and onlyOf(info.class)
+  if only then return only, false end
+  return D.UNKNOWN_SHIELD, false
+end
+
+local function putShield(t, sp, owner, sure, now)
+  local list = shields[t]
+  if not list then list = {}; shields[t] = list end
+  for i = 1, getn(list) do
+    local e = list[i]
+    if e.sp == sp then
+      -- a guess never overwrites a named caster seen moments ago (cast and aura lines come in either order)
+      if sure or not e.sure or now - e.time > 2 then e.owner = owner; e.sure = sure end
+      e.time = now
+      return
+    end
+  end
+  table.insert(list, { sp = sp, owner = owner, sure = sure, time = now })
+end
+
+local function dropShield(t, sp)
+  local list = shields[t]
+  if not list then return end
+  for i = getn(list), 1, -1 do
+    if not sp or list[i].sp == sp then table.remove(list, i) end
+  end
+end
+
+local function noteCast(caster, sp, t, now)
+  local owner = src(caster) or false
+  if t and t ~= "" and src(t) then putShield(t, sp, owner, true, now)
+  else
+    local c = lastCast[sp]
+    if not c then c = {}; lastCast[sp] = c end
+    c.s = owner; c.t = nil; c.time = now
+    if not t or t == "" then
+      -- "You cast Ice Barrier." : a self shield goes on the caster
+      if Lists.absorb[sp].self and caster and src(caster) then putShield(caster, sp, owner, true, now) end
+    end
+  end
+end
+
+-- school: "Physical", a spell school, or nil when the line does not say (full spell absorbs).
+local function creditAbsorb(t, school, sp, a, est)
+  local list = shields[t]
+  local owner, key = D.UNKNOWN_SHIELD, "Unknown shield"
+  if list then
+    for i = 1, getn(list) do
+      local e = list[i]
+      local s = Lists.absorb[e.sp].school
+      if s == "any" or not school or s == school then owner = e.owner; key = e.sp; break end
+    end
+  end
+  if not owner then return end
+  both(addAbsorb, owner, key, t, a, est)
+end
+
+-- A hit that was soaked completely logs no number: use the average of that ability against
+-- this player so far (running total first, it has the most samples).
+local function estimate(name, sp)
+  local p = total.players[name]
+  local r = p and p.takenSpells and p.takenSpells[sp]
+  if r and r.n > 0 then return floor(r.v / r.n + .5) end
+  p = current and current.players[name]
+  r = p and p.takenSpells and p.takenSpells[sp]
+  if r and r.n > 0 then return floor(r.v / r.n + .5) end
+  return 0
+end
+
+-- SuperWoW: UNIT_CASTEVENT names caster and target exactly.
+function D.OnCastEvent(casterGUID, targetGUID, kind, spellId)
+  if kind ~= "CAST" or not SpellInfo or not spellId then return end
+  local sp = SpellInfo(spellId)
+  if not sp or not Lists.absorb[sp] then return end
+  local caster = UnitName(casterGUID)
+  if not caster then return end
+  local t = targetGUID and targetGUID ~= "" and UnitName(targetGUID) or nil
+  noteCast(caster, sp, t, GetTime())
+end
+
 
 function D.Handle(kind, r)
   local now = GetTime()
@@ -208,13 +328,19 @@ function D.Handle(kind, r)
     end
     if victim then
       if not Z.inFight and owner ~= victim then Z.StartFight() end
-      if Z.inFight then both(addTaken, victim, r) end
+      if Z.inFight then
+        both(addTaken, victim, r)
+        if r.pabsorb then creditAbsorb(t, r.sc or (sp == "Melee" and "Physical") or nil, sp, r.pabsorb) end
+      end
     end
   elseif kind == "miss" then
     local owner, pet = src(s)
     if owner and Z.inFight then both(addMiss, owner, pet and petKey(pet, sp) or sp, r.k) end
     local victim = src(t)
-    if victim and Z.inFight then both(addTakenMiss, victim, sp, r.k) end
+    if victim and Z.inFight then
+      both(addTakenMiss, victim, sp, r.k)
+      if r.k == "absorb" then creditAbsorb(t, sp == "Melee" and "Physical" or nil, sp, estimate(victim, sp), true) end
+    end
   elseif kind == "heal" then
     if not r.a then return end
     local owner, pet = src(s)
@@ -228,6 +354,10 @@ function D.Handle(kind, r)
     if owner and Z.inFight then both(addHeal, owner, pet and petKey(pet, sp) or sp, a, over, r) end
     if t and Z.roster[t] and Lists.consumable[sp] == "Potion" then useConsumable(t, sp, now) end
   elseif kind == "aura" then
+    if t and not r.harm and Lists.absorb[sp] and src(t) then
+      if r.gone then dropShield(t, sp)
+      else local owner, sure = guessOwner(t, sp, now); putShield(t, sp, owner, sure, now) end
+    end
     if r.gone then
       if t and ccActive[t] == sp then
         local who = lastHit[t]
@@ -242,6 +372,7 @@ function D.Handle(kind, r)
       if t and Z.roster[t] and Lists.consumable[sp] then useConsumable(t, sp, now) end
     end
   elseif kind == "cast" then
+    if Lists.absorb[sp] then noteCast(s, sp, t, now) end
     local owner = src(s)
     if owner and Z.inFight then
       if Lists.dispel[sp] then both(addCount, owner, "dispel", "dispels", sp, 1); lastDispel[owner] = sp
@@ -258,12 +389,19 @@ function D.Handle(kind, r)
   elseif kind == "power" then
     if t and Z.roster[t] and Lists.consumable[sp] == "Potion" then useConsumable(t, sp, now) end
   elseif kind == "death" then
+    if t then dropShield(t) end
     if t and Z.roster[t] and Z.inFight then both(addCount, t, "deaths", nil, nil, 1) end
   end
 end
 
 -- Fights ------------------------------------------------------------------------
+-- A fight that ends with nothing recorded (a mob tagged you and left, a target dummy, a
+-- stray combat flag) is thrown away: it never reaches history and the window keeps showing
+-- the last real fight. Consumables alone do not count as data; they wait for the next pull.
+local previous, carriedN = nil, 0
+
 function D.StartFight()
+  previous = current
   current = newSegment("fight")
   D.current = current
   local now = GetTime()
@@ -271,6 +409,7 @@ function D.StartFight()
     local row = pending[i]
     if now - row.time <= 60 then addConsumable(current, row.name, row.sp) end
   end
+  carriedN = pendingN
   pendingN = 0
   for k in pairs(ccActive) do ccActive[k] = nil; lastHit[k] = nil end
   if Z.UI then Z.UI.Dirty() end
@@ -279,6 +418,15 @@ end
 function D.EndFight()
   if not current or current.stop then return end
   current.stop = GetTime()
+  if not current.data then
+    -- consumables carried into this fight go back on the pre-pull list (still bounded by the 60s window)
+    if pendingN == 0 then pendingN = carriedN end
+    current = previous; D.current = current
+    previous = nil
+    if Z.UI then Z.UI.Dirty() end
+    return
+  end
+  previous = nil
   total.combatTime = total.combatTime + (current.stop - current.start)
   table.insert(D.history, 1, current)
   while getn(D.history) > (Z.db.historySize or 5) do table.remove(D.history) end
@@ -301,6 +449,7 @@ function D.ResetAll()
   for i = getn(D.history), 1, -1 do D.history[i] = nil end
   for k in pairs(petKeys) do petKeys[k] = nil end
   for k in pairs(lastBomb) do lastBomb[k] = nil end
+  previous = nil
   pendingN = 0
 end
 
@@ -349,9 +498,9 @@ local function recordRows(p, field, out, valueField)
 end
 
 -- Target rows: dmgTargets holds plain numbers; healTargets holds {v, over} (v includes overheal).
-local function damageTargetRows(p, out)
+local function damageTargetRows(p, out, field)
   local n = 0
-  local t = p.dmgTargets
+  local t = p[field or "dmgTargets"]
   if t then for key, v in pairs(t) do if v > 0 then n = n + 1; row(out, n, key, v, key, "target") end end end
   finish(out, n)
 end
@@ -430,11 +579,27 @@ local function healDetail(r, out)
   out.n = n
 end
 
+-- Absorb record: n soaks, v amount, full = soaked completely (amount estimated), est = estimated part.
+local function absorbDetail(r, out)
+  local n = 0
+  local full, est = r.full or 0, r.est or 0
+  local partial = r.n - full
+  if partial > 0 then n = n + 1; row(out, n, "Partial soaks", partial).text = string.format("%d  %s", partial, fmtN(r.v - est)) end
+  if full > 0 then n = n + 1; row(out, n, "Full soaks", full).text = string.format("%d  ~%s", full, fmtN(est)) end
+  n = n + 1; row(out, n, "Average", r.v / max(r.n, 1)).text = fmtN(r.v / max(r.n, 1))
+  if r.min then n = n + 1; row(out, n, "Min / max", r.max or r.min).text = fmtN(r.min).." / "..fmtN(r.max or r.min) end
+  n = n + 1; row(out, n, "Total", r.v).text = string.format("%s  (%d)", fmtN(r.v), r.n)
+  for i = n + 1, getn(out) do out[i].value = nil; out[i].name = nil end
+  out.n = n
+end
+
 local function detailFor(p, field, key, out)
   local t = p[field]
   local r = t and t[key]
   if not r then out.n = 0; return end
-  if field == "heals" then healDetail(r, out) else damageDetail(r, out) end
+  if field == "heals" then healDetail(r, out)
+  elseif field == "absorbs" then absorbDetail(r, out)
+  else damageDetail(r, out) end
 end
 
 D.metrics = {
@@ -455,6 +620,10 @@ D.metrics = {
   { key = "overheal", label = "Overhealing", value = function(p) return p.over end,
     rows = function(p, seg, out) recordRows(p, "heals", out, "over") end, detail = detailFor, field = "heals",
     targets = function(p, out) healTargetRows(p, out, "over") end, targetField = "healTargets", targetOver = true },
+  { key = "absorbs", label = "Absorbs", value = function(p) return p.absorb end,
+    perSecond = function(p, seg) return p.absorb / D.ActiveTime(p, seg) end,
+    rows = function(p, seg, out) recordRows(p, "absorbs", out) end, detail = detailFor, field = "absorbs",
+    targets = function(p, out) damageTargetRows(p, out, "absorbTargets") end, targetField = "absorbTargets", targetLabel = "Absorbed" },
   { key = "taken", label = "Damage taken", value = function(p) return p.taken end,
     rows = function(p, seg, out) recordRows(p, "takenSpells", out) end, detail = detailFor, field = "takenSpells" },
   { key = "dispels", label = "Dispels", count = true, value = function(p) return p.dispel end,

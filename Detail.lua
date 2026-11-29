@@ -29,6 +29,7 @@ local OUTCOME = {
   Resisted = { .6, .35, .85 }, Absorbed = { .3, .72, .72 }, Immune = { .5, .5, .5 }, Evaded = { .45, .45, .45 },
   Reflected = { .35, .8, .45 }, Overheal = { .85, .35, .35 }, Effective = { .35, .75, .45 },
   Glancing = { .5, .6, .7 }, Crushing = { .9, .4, .2 },
+  ["Partial soaks"] = { .3, .72, .72 }, ["Full soaks"] = { .95, .73, .25 },
 }
 local SEGMENTS = { { "n", "Hits" }, { "crit", "Crits" }, { "miss", "Missed" }, { "dodge", "Dodged" }, { "parry", "Parried" },
   { "block", "Blocked" }, { "resist", "Resisted" }, { "absorb", "Absorbed" }, { "immune", "Immune" }, { "evade", "Evaded" }, { "reflect", "Reflected" } }
@@ -309,7 +310,7 @@ local function paintTarget(metric, p)
     line("Heals", format("%d", t.n))
   else                         -- damage: a plain number
     frame.outcome:Hide()
-    line("Damage", fmt(t))
+    line(metric.targetLabel or "Damage", fmt(t))
     line("Share", format("%.0f%%", sum > 0 and t / sum * 100 or 0))
   end
   for i = n + 1, getn(legendRows) do legendRows[i]:Hide() end
@@ -329,7 +330,13 @@ local function paintOutcome(metric, p)
   frame.empty:Hide(); frame.outcome:Show()
   right.title:SetText(state.selected)
   local count, total = 0, 0
-  if metric.field == "heals" then
+  if metric.field == "absorbs" then
+    local est = rec.est or 0
+    count = 2
+    local s = segTex(outcomeSegs, frame.outcome, 1); s.v = rec.v - est; s.c = OUTCOME["Partial soaks"]
+    s = segTex(outcomeSegs, frame.outcome, 2); s.v = est; s.c = OUTCOME["Full soaks"]
+    total = rec.v
+  elseif metric.field == "heals" then
     local over = rec.over or 0
     count = 2
     local s = segTex(outcomeSegs, frame.outcome, 1); s.v = rec.v - over; s.c = OUTCOME.Effective
